@@ -1,10 +1,15 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"os"
+	"os/signal"
 	"strings"
+	"sync"
+	"syscall"
+	"time"
 )
 
 const CRLF = "\r\n"
@@ -13,34 +18,38 @@ const CRLF = "\r\n"
 var _ = net.Listen
 var _ = os.Exit
 
-func main() {
-	// You can use print statements as follows for debugging, they'll be visible when running tests.
-	fmt.Println("Logs from your program will appear here!")
+func handleConnection(conn net.Conn, wg *sync.WaitGroup) {
+	defer wg.Done()
+	defer conn.Close()
 
-	// Uncomment this block to pass the first stage
-
-	l, err := net.Listen("tcp", "0.0.0.0:4221")
-	if err != nil {
-		fmt.Println("Failed to bind to port 4221")
-		os.Exit(1)
-	}
-
-	conn, err := l.Accept()
-	if err != nil {
-		fmt.Println("Error accepting connection: ", err.Error())
-		os.Exit(1)
-	}
+	// Set a read timeout to prevent hanging connections
+	conn.SetReadDeadline(time.Now().Add(30 * time.Second))
 
 	buf := make([]byte, 1024)
-	_, err = conn.Read(buf)
+	n, err := conn.Read(buf)
 	if err != nil {
 		fmt.Println("Error reading connection: ", err)
+		return
 	}
 
-	req := string(buf)
+	// Only use the bytes that were actually read
+	req := string(buf[:n])
 	lines := strings.Split(req, CRLF)
-	path := strings.Split(lines[0], " ")[1]
-	fmt.Println(path)
+
+	// Check if we have at least one line and it contains spaces
+	if len(lines) == 0 {
+		fmt.Println("Empty request")
+		return
+	}
+
+	parts := strings.Split(lines[0], " ")
+	if len(parts) < 2 {
+		fmt.Println("Invalid HTTP request format")
+		return
+	}
+
+	path := parts[1]
+	fmt.Println("Path:", path)
 
 	var res string
 	if path == "/" {
@@ -51,5 +60,105 @@ func main() {
 		res = "HTTP/1.1 404 Not Found\r\n\r\n"
 	}
 
-	conn.Write([]byte(res))
+	// Set write timeout
+	conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	_, err = conn.Write([]byte(res))
+	if err != nil {
+		fmt.Println("Error writing response:", err)
+		return
+	}
+}
+
+func main() {
+	fmt.Println("Logs from your program will appear here!")
+
+	// Create wait group for go routine monitoring
+	var wg sync.WaitGroup
+
+	// Create context for graceful shutdown
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// Set up signal handling for graceful shutdown
+	sigChan := make(chan os.Signal, 1)
+	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
+
+	l, err := net.Listen("tcp", "0.0.0.0:4221")
+	if err != nil {
+		fmt.Println("Failed to bind to port 4221")
+		os.Exit(1)
+	}
+	defer l.Close()
+
+	fmt.Println("Server listening on :4221")
+
+	// Goroutine to handle shutdown signal
+	go func() {
+		<-sigChan
+		fmt.Println("\nReceived shutdown signal, gracefully shutting down...")
+		cancel()
+		l.Close() // Close listener to break out of Accept loop
+	}()
+
+	// Main accept loop
+acceptLoop:
+	for {
+		select {
+		case <-ctx.Done():
+			fmt.Println("Context cancelled, stopping accept loop")
+			break acceptLoop
+		default:
+			// Set a timeout on Accept to allow periodic checking of context
+			if tcpListener, ok := l.(*net.TCPListener); ok {
+				tcpListener.SetDeadline(time.Now().Add(1 * time.Second))
+			}
+
+			conn, err := l.Accept()
+			if err != nil {
+				// Check if this is a timeout error and context is still active
+				if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
+					if ctx.Err() == nil {
+						continue // Timeout but no shutdown signal, keep trying
+					}
+				}
+
+				// Check if we're shutting down
+				if ctx.Err() != nil {
+					fmt.Println("Shutting down, no longer accepting connections")
+					break acceptLoop
+				}
+
+				fmt.Println("Error accepting connection:", err.Error())
+				continue
+			}
+
+			// Dispatch connection to goroutine
+			wg.Add(1)
+			go handleConnection(conn, &wg)
+		}
+
+		// Break out of loop if context is cancelled
+		if ctx.Err() != nil {
+			break acceptLoop
+		}
+	}
+
+	fmt.Println("Waiting for in-flight connections to complete...")
+
+	// Wait for all goroutines to complete with timeout
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+
+	// Wait for either all goroutines to finish or timeout (30 seconds)
+	select {
+	case <-done:
+		fmt.Println("All connections completed gracefully")
+	case <-time.After(30 * time.Second):
+		fmt.Println("Timeout waiting for connections to complete, forcing shutdown")
+	}
+
+	fmt.Println("Server shutdown complete")
 }
