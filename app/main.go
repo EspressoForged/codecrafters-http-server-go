@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"flag"
 	"fmt"
 	"net"
 	"os"
@@ -13,6 +15,11 @@ import (
 )
 
 const CRLF = "\r\n"
+
+type Config struct {
+	Directory string
+	WaitGroup sync.WaitGroup
+}
 
 type Request struct {
 	Method   string
@@ -36,9 +43,7 @@ func BuildRequest(buf string) Request {
 
 	for i := 1; i < len(lines); i++ {
 		if lines[i] != "" {
-			// fmt.Println(len(lines[i]), "lines[", i, "]: ", lines[i])
 			keyValue := strings.Split(lines[i], ": ")
-			// fmt.Println(len(keyValue), keyValue)
 			headers[keyValue[0]] = keyValue[1]
 		}
 	}
@@ -48,8 +53,8 @@ func BuildRequest(buf string) Request {
 	return request
 }
 
-func handleConnection(conn net.Conn, wg *sync.WaitGroup) {
-	defer wg.Done()
+func handleConnection(config *Config, conn net.Conn) {
+	defer config.WaitGroup.Done()
 	defer conn.Close()
 
 	// Set a read timeout to prevent hanging connections
@@ -66,21 +71,13 @@ func handleConnection(conn net.Conn, wg *sync.WaitGroup) {
 	req := string(buf[:n])
 	lines := strings.Split(req, CRLF)
 
-	BuildRequest(req)
-	// fmt.Println((request))
+	request := BuildRequest(req)
 
 	// Check if we have at least one line and it contains spaces
 	if len(lines) == 0 {
 		fmt.Println("Empty request")
 		return
 	}
-	// for i := 0; i < len(lines); i++ {
-	// 	fmt.Println(len(lines[i]), "lines[", i, "]: ", lines[i])
-	// }
-	// fmt.Println("lines: ", len(lines), "\t", lines)
-	// fmt.Println("lines[0]: ", lines[0])
-	// fmt.Println("lines[1]: ", lines[1])
-	// fmt.Println("lines[2]: ", lines[2])
 	parts := strings.Split(lines[0], " ")
 	if len(parts) < 2 {
 		fmt.Println("Invalid HTTP request format")
@@ -113,7 +110,6 @@ func handleConnection(conn net.Conn, wg *sync.WaitGroup) {
 		}
 
 		body = parts[1]
-		// fmt.Println("body:", body)
 		bodyLength := len(body)
 
 		headers = append(headers, "Content-Type: text/plain")
@@ -122,6 +118,35 @@ func handleConnection(conn net.Conn, wg *sync.WaitGroup) {
 		headers = append(headers, "")
 
 		status = "HTTP/1.1 200 OK"
+	} else if strings.HasPrefix(request.URI, "/files/") {
+		if config.Directory == "" {
+			fmt.Println("Invalid file storage directory")
+			return
+		}
+		fileName := strings.TrimPrefix(request.URI, "/files/")
+		filePath := strings.Join([]string{config.Directory, fileName}, "")
+
+		// Test for file existence
+		_, err := os.Stat(filePath)
+		if errors.Is(err, os.ErrNotExist) {
+			fmt.Printf("File '%s' does not exist.\n", filePath)
+			status = "HTTP/1.1 404 Not Found"
+		} else {
+			// Try to open the filepath and read the data
+			content, err := os.ReadFile(filePath)
+			if err != nil {
+				fmt.Printf("Error reading file '%s': %v\n", filePath, err)
+				status = "HTTP/1.1 404 Not Found"
+			} else {
+				body = string(content)
+				bodyLength := len(body)
+				headers = append(headers, "Content-Type: application/octet-stream")
+				header_val := fmt.Sprintf("Content-Length: %d", bodyLength)
+				headers = append(headers, header_val)
+				headers = append(headers, "")
+				status = "HTTP/1.1 200 OK"
+			}
+		}
 	} else {
 		status = "HTTP/1.1 404 Not Found"
 	}
@@ -130,7 +155,6 @@ func handleConnection(conn net.Conn, wg *sync.WaitGroup) {
 	flatHeaders := strings.Join(headers, CRLF)
 	msg := []string{status, flatHeaders, body}
 	flatMsg := strings.Join(msg, CRLF)
-	// fmt.Println(flatMsg)
 
 	// Set write timeout
 	conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
@@ -144,8 +168,11 @@ func handleConnection(conn net.Conn, wg *sync.WaitGroup) {
 func main() {
 	fmt.Println("Logs from your program will appear here!")
 
-	// Create wait group for go routine monitoring
-	var wg sync.WaitGroup
+	// Populate the config
+	config := Config{}
+	directoryPtr := flag.String("directory", "", "directory where the files are stored, as an absolute path")
+	flag.Parse()
+	config.Directory = *directoryPtr
 
 	// Create context for graceful shutdown
 	ctx, cancel := context.WithCancel(context.Background())
@@ -205,8 +232,8 @@ acceptLoop:
 			}
 
 			// Dispatch connection to goroutine
-			wg.Add(1)
-			go handleConnection(conn, &wg)
+			config.WaitGroup.Add(1)
+			go handleConnection(&config, conn)
 		}
 
 		// Break out of loop if context is cancelled
@@ -220,7 +247,7 @@ acceptLoop:
 	// Wait for all goroutines to complete with timeout
 	done := make(chan struct{})
 	go func() {
-		wg.Wait()
+		config.WaitGroup.Wait()
 		close(done)
 	}()
 
