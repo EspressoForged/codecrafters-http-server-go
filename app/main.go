@@ -1,6 +1,4 @@
 /*
-1) Refactor BuildRequest
--- body
 3) Implement Response
 -- error handling
 -- Refactor to use Response
@@ -34,10 +32,12 @@ type Request struct {
 	Protocol string
 
 	Headers map[string]string
+
+	Body []byte
 }
 
 func BuildRequest(buf string) (Request, error) {
-	request := Request{"", "", "", map[string]string{}}
+	request := Request{"", "", "", map[string]string{}, []byte{}}
 
 	lines := strings.Split(buf, CRLF)
 	if len(lines) == 0 {
@@ -54,17 +54,20 @@ func BuildRequest(buf string) (Request, error) {
 	request.Protocol = requestLine[2]
 
 	for i := 1; i < len(lines); i++ {
-		if lines[i] != "" {
-			keyValue := strings.Split(lines[i], ": ")
-			request.Headers[keyValue[0]] = keyValue[1]
+		if lines[i] == "" {
+			break
 		}
+		keyValue := strings.Split(lines[i], ": ")
+		request.Headers[keyValue[0]] = keyValue[1]
 	}
+
+	request.Body = []byte(lines[len(lines)-1])
 
 	// Check that the Host header is present
 	_, exists := request.Headers["Host"]
 	if !exists {
 		fmt.Println("Invalid HTTP/1.1 request")
-		return Request{"", "", "", map[string]string{}}, errors.New("invalid HTTP/1.1 request")
+		return Request{"", "", "", map[string]string{}, []byte{}}, errors.New("invalid HTTP/1.1 request")
 	}
 
 	return request, nil
@@ -95,74 +98,81 @@ func handleConnection(config *Config, conn net.Conn) {
 	headers := []string{}
 	body := ""
 
-	switch request.Method {
-	case "GET":
-		{
-			if request.URI == "/" {
-				status = "HTTP/1.1 200 OK"
-			} else if strings.HasPrefix(request.URI, "/echo/") {
-				body = strings.TrimPrefix(request.URI, "/echo/")
-				bodyLength := len(body)
+	if request.URI == "/" {
+		status = "HTTP/1.1 200 OK"
+	} else if strings.HasPrefix(request.URI, "/echo/") {
+		body = strings.TrimPrefix(request.URI, "/echo/")
+		bodyLength := len(body)
 
-				headers = append(headers, "Content-Type: text/plain")
-				header_val := fmt.Sprintf("Content-Length: %d", bodyLength)
-				headers = append(headers, header_val)
-				headers = append(headers, "")
+		headers = append(headers, "Content-Type: text/plain")
+		header_val := fmt.Sprintf("Content-Length: %d", bodyLength)
+		headers = append(headers, header_val)
+		headers = append(headers, "")
 
-				status = "HTTP/1.1 200 OK"
-			} else if strings.HasPrefix(request.URI, "/user-agent") {
-				body = request.Headers["User-Agent"]
-				bodyLength := len(body)
+		status = "HTTP/1.1 200 OK"
+	} else if strings.HasPrefix(request.URI, "/user-agent") {
+		body = request.Headers["User-Agent"]
+		bodyLength := len(body)
 
-				headers = append(headers, "Content-Type: text/plain")
-				header_val := fmt.Sprintf("Content-Length: %d", bodyLength)
-				headers = append(headers, header_val)
-				headers = append(headers, "")
+		headers = append(headers, "Content-Type: text/plain")
+		header_val := fmt.Sprintf("Content-Length: %d", bodyLength)
+		headers = append(headers, header_val)
+		headers = append(headers, "")
 
-				status = "HTTP/1.1 200 OK"
-			} else if strings.HasPrefix(request.URI, "/files/") {
-				if config.Directory == "" {
-					fmt.Println("Invalid file storage directory")
-					return
-				}
-				fileName := strings.TrimPrefix(request.URI, "/files/")
-				filePath := strings.Join([]string{config.Directory, fileName}, "")
+		status = "HTTP/1.1 200 OK"
+	} else if strings.HasPrefix(request.URI, "/files/") {
+		fmt.Println(request)
+		if config.Directory == "" {
+			fmt.Println("Invalid file storage directory")
+			return
+		}
+		fileName := strings.TrimPrefix(request.URI, "/files/")
+		filePath := strings.Join([]string{config.Directory, fileName}, "")
 
-				// Test for file existence
-				_, err := os.Stat(filePath)
-				if errors.Is(err, os.ErrNotExist) {
-					fmt.Printf("File '%s' does not exist.\n", filePath)
+		switch request.Method {
+		case "GET":
+			// Test for file existence
+			_, err := os.Stat(filePath)
+			if errors.Is(err, os.ErrNotExist) {
+				fmt.Printf("File '%s' does not exist.\n", filePath)
+				status = "HTTP/1.1 404 Not Found"
+			} else {
+				// Try to open the filepath and read the data
+				content, err := os.ReadFile(filePath)
+				if err != nil {
+					fmt.Printf("Error reading file '%s': %v\n", filePath, err)
 					status = "HTTP/1.1 404 Not Found"
 				} else {
-					// Try to open the filepath and read the data
-					content, err := os.ReadFile(filePath)
-					if err != nil {
-						fmt.Printf("Error reading file '%s': %v\n", filePath, err)
-						status = "HTTP/1.1 404 Not Found"
-					} else {
-						body = string(content)
-						bodyLength := len(body)
-						headers = append(headers, "Content-Type: application/octet-stream")
-						header_val := fmt.Sprintf("Content-Length: %d", bodyLength)
-						headers = append(headers, header_val)
-						headers = append(headers, "")
-						status = "HTTP/1.1 200 OK"
-					}
+					body = string(content)
+					bodyLength := len(body)
+					headers = append(headers, "Content-Type: application/octet-stream")
+					header_val := fmt.Sprintf("Content-Length: %d", bodyLength)
+					headers = append(headers, header_val)
+					headers = append(headers, "")
+					status = "HTTP/1.1 200 OK"
 				}
-			} else {
-				status = "HTTP/1.1 404 Not Found"
 			}
+		case "POST":
+			// 0644 grants read/write for owner, read-only for others
+			filePermissions := os.FileMode(0644)
+
+			// Write the bytes to the file
+			err := os.WriteFile(filePath, request.Body, filePermissions)
+			if err != nil {
+				fmt.Printf("Error writing to file: %v\n", err)
+				status = "HTTP/1.1 500 Internal Server Error"
+			} else {
+				fmt.Printf("Successfully wrote %d bytes to %s\n", len(request.Body), fileName)
+				status = "HTTP/1.1 201 Created"
+			}
+
+		default:
+			fmt.Println("Unsupported command")
+			status = "HTTP/1.1 501 Not Implemented"
 		}
-	case "POST":
-		{
-			fmt.Println("POST")
-			status = "HTTP/1.1 404 Not Found"
-		}
-	default:
-		{
-			fmt.Println("Default")
-			status = "HTTP/1.1 404 Not Found"
-		}
+
+	} else {
+		status = "HTTP/1.1 404 Not Found"
 	}
 
 	// Build the response
