@@ -121,7 +121,6 @@ func handleConnection(config *Config, conn net.Conn) {
 
 		status = "HTTP/1.1 200 OK"
 	} else if strings.HasPrefix(request.URI, "/files/") {
-		fmt.Println(request)
 		if config.Directory == "" {
 			fmt.Println("Invalid file storage directory")
 			return
