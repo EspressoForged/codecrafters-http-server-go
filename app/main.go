@@ -14,6 +14,40 @@ import (
 
 const CRLF = "\r\n"
 
+type Request struct {
+	Method   string
+	URI      string
+	Protocol string
+
+	Headers map[string]string
+}
+
+func BuildRequest(buf string) Request {
+	method := ""
+	uri := ""
+	protocol := ""
+	headers := map[string]string{}
+
+	lines := strings.Split(buf, CRLF)
+	requestLine := strings.Split(lines[0], " ")
+	method = requestLine[0]
+	uri = requestLine[1]
+	protocol = requestLine[2]
+
+	for i := 1; i < len(lines); i++ {
+		if lines[i] != "" {
+			// fmt.Println(len(lines[i]), "lines[", i, "]: ", lines[i])
+			keyValue := strings.Split(lines[i], ": ")
+			// fmt.Println(len(keyValue), keyValue)
+			headers[keyValue[0]] = keyValue[1]
+		}
+	}
+
+	request := Request{method, uri, protocol, headers}
+
+	return request
+}
+
 func handleConnection(conn net.Conn, wg *sync.WaitGroup) {
 	defer wg.Done()
 	defer conn.Close()
@@ -32,12 +66,21 @@ func handleConnection(conn net.Conn, wg *sync.WaitGroup) {
 	req := string(buf[:n])
 	lines := strings.Split(req, CRLF)
 
+	BuildRequest(req)
+	// fmt.Println((request))
+
 	// Check if we have at least one line and it contains spaces
 	if len(lines) == 0 {
 		fmt.Println("Empty request")
 		return
 	}
-
+	// for i := 0; i < len(lines); i++ {
+	// 	fmt.Println(len(lines[i]), "lines[", i, "]: ", lines[i])
+	// }
+	// fmt.Println("lines: ", len(lines), "\t", lines)
+	// fmt.Println("lines[0]: ", lines[0])
+	// fmt.Println("lines[1]: ", lines[1])
+	// fmt.Println("lines[2]: ", lines[2])
 	parts := strings.Split(lines[0], " ")
 	if len(parts) < 2 {
 		fmt.Println("Invalid HTTP request format")
@@ -51,11 +94,26 @@ func handleConnection(conn net.Conn, wg *sync.WaitGroup) {
 	body := ""
 
 	if path == "/" {
-		// fmt.Println("root")
 		status = "HTTP/1.1 200 OK"
 	} else if strings.HasPrefix(path, "/echo/") {
-		// fmt.Println("echo")
 		body = strings.TrimPrefix(path, "/echo/")
+		bodyLength := len(body)
+
+		headers = append(headers, "Content-Type: text/plain")
+		header_val := fmt.Sprintf("Content-Length: %d", bodyLength)
+		headers = append(headers, header_val)
+		headers = append(headers, "")
+
+		status = "HTTP/1.1 200 OK"
+	} else if strings.HasPrefix(path, "/user-agent") {
+		parts := strings.Split(lines[2], " ")
+		if len(parts) < 2 {
+			fmt.Println("Invalid HTTP request format")
+			return
+		}
+
+		body = parts[1]
+		// fmt.Println("body:", body)
 		bodyLength := len(body)
 
 		headers = append(headers, "Content-Type: text/plain")
@@ -72,6 +130,7 @@ func handleConnection(conn net.Conn, wg *sync.WaitGroup) {
 	flatHeaders := strings.Join(headers, CRLF)
 	msg := []string{status, flatHeaders, body}
 	flatMsg := strings.Join(msg, CRLF)
+	// fmt.Println(flatMsg)
 
 	// Set write timeout
 	conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
