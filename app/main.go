@@ -14,10 +14,6 @@ import (
 
 const CRLF = "\r\n"
 
-// Ensures gofmt doesn't remove the "net" and "os" imports above (feel free to remove this!)
-var _ = net.Listen
-var _ = os.Exit
-
 func handleConnection(conn net.Conn, wg *sync.WaitGroup) {
 	defer wg.Done()
 	defer conn.Close()
@@ -49,20 +45,37 @@ func handleConnection(conn net.Conn, wg *sync.WaitGroup) {
 	}
 
 	path := parts[1]
-	fmt.Println("Path:", path)
 
-	var res string
+	var status string
+	headers := []string{}
+	body := ""
+
 	if path == "/" {
-		res = "HTTP/1.1 200 OK\r\n\r\n"
-	} else if strings.HasPrefix(path, "/echo") {
-		res = "HTTP/1.1 404 Not Found\r\n\r\n"
+		// fmt.Println("root")
+		status = "HTTP/1.1 200 OK"
+	} else if strings.HasPrefix(path, "/echo/") {
+		// fmt.Println("echo")
+		body = strings.TrimPrefix(path, "/echo/")
+		bodyLength := len(body)
+
+		headers = append(headers, "Content-Type: text/plain")
+		header_val := fmt.Sprintf("Content-Length: %d", bodyLength)
+		headers = append(headers, header_val)
+		headers = append(headers, "")
+
+		status = "HTTP/1.1 200 OK"
 	} else {
-		res = "HTTP/1.1 404 Not Found\r\n\r\n"
+		status = "HTTP/1.1 404 Not Found"
 	}
+
+	// Build the response
+	flatHeaders := strings.Join(headers, CRLF)
+	msg := []string{status, flatHeaders, body}
+	flatMsg := strings.Join(msg, CRLF)
 
 	// Set write timeout
 	conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-	_, err = conn.Write([]byte(res))
+	_, err = conn.Write([]byte(flatMsg))
 	if err != nil {
 		fmt.Println("Error writing response:", err)
 		return
