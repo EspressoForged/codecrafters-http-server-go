@@ -9,7 +9,6 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
-	"encoding/base64"
 	"errors"
 	"flag"
 	"fmt"
@@ -124,7 +123,7 @@ func handleConnection(config *Config, conn net.Conn) {
 					fmt.Printf("error closing gzip writer: %v\n", err)
 					return
 				}
-				body = base64.StdEncoding.EncodeToString(buf.Bytes())
+				body = buf.String()
 				headers = append(headers, "Content-Encoding: gzip")
 			}
 		}
