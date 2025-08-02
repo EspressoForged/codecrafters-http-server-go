@@ -6,7 +6,10 @@
 package main
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
+	"encoding/base64"
 	"errors"
 	"flag"
 	"fmt"
@@ -102,6 +105,30 @@ func handleConnection(config *Config, conn net.Conn) {
 		status = "HTTP/1.1 200 OK"
 	} else if strings.HasPrefix(request.URI, "/echo/") {
 		body = strings.TrimPrefix(request.URI, "/echo/")
+
+		// Check if compression has been requested
+		schemes, found := request.Headers["Accept-Encoding"]
+		if found {
+			if strings.Contains(schemes, "gzip") {
+				// Compress using gzip
+				data := []byte(body)
+				var buf bytes.Buffer
+				gzWriter := gzip.NewWriter(&buf)
+				_, err := gzWriter.Write(data)
+				if err != nil {
+					fmt.Printf("error writing to gzip writer: %v\n", err)
+					return
+				}
+				err = gzWriter.Close()
+				if err != nil {
+					fmt.Printf("error closing gzip writer: %v\n", err)
+					return
+				}
+				body = base64.StdEncoding.EncodeToString(buf.Bytes())
+				headers = append(headers, "Content-Encoding: gzip")
+			}
+		}
+
 		bodyLength := len(body)
 
 		headers = append(headers, "Content-Type: text/plain")
